@@ -488,10 +488,11 @@ func TestValidateResourceConfig(t *testing.T) {
 	h := newUnconfiguredHarness(t)
 	base := attrs{"target": testTarget}
 	for name, config := range map[string]attrs{
-		"target":             base,
-		"source_dir":         {"source_dir": "."},
-		"unknown target":     {"target": unknown},
-		"unknown go_version": with(base, "go_version", unknown),
+		"target":              base,
+		"source_dir":          {"source_dir": "."},
+		"unknown target":      {"target": unknown},
+		"unknown go_version":  with(base, "go_version", unknown),
+		"unknown output_path": with(base, "output_path", unknown),
 		"everything": {
 			"target": testTarget, "args": []string{"", "a b"}, "go_version": "1.28rc1", "goos": "linux", "goarch": "386",
 			"build_tags": []string{}, "ldflags": "", "output_path": "fn.zip",
@@ -510,6 +511,7 @@ func TestValidateResourceConfig(t *testing.T) {
 		"both sources":      {with(base, "source_dir", "."), "Invalid Attribute Combination", "target"},
 		"branch":            {attrs{"target": "github.com/acme/x@main"}, "Invalid target", "target"},
 		"empty source_dir":  {attrs{"source_dir": ""}, "Invalid Attribute Value Length", "source_dir"},
+		"empty output_path": {with(base, "output_path", ""), "Invalid Attribute Value Length", "output_path"},
 		"go prefix":         {with(base, "go_version", "go1.27.4"), "Invalid go_version", "go_version"},
 		"go_version latest": {with(base, "go_version", "latest"), "Invalid go_version", "go_version"},
 		"goos":              {with(base, "goos", "Linux"), "Invalid Attribute Value Match", "goos"},
