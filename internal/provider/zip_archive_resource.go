@@ -180,6 +180,18 @@ func (r *zipArchiveResource) ModifyPlan(ctx context.Context, req resource.Modify
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// If no configured value changed, the planned output_path is the one from
+	// prior state, even when it isn't configured. Clear it so it isn't mistaken
+	// for a path the user chose: a default path follows the new hash, and
+	// another resource may be using the old one.
+	var configuredPath types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("output_path"), &configuredPath)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if configuredPath.IsNull() {
+		plan.OutputPath = types.StringUnknown()
+	}
 	if !plan.inputsKnown() {
 		// Depends on values that don't exist yet; build at apply.
 		return
