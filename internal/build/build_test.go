@@ -17,13 +17,18 @@ func TestParseTarget(t *testing.T) {
 	good := []string{
 		"github.com/org/repo/cmd/handler@0123abc",
 		"github.com/org/repo@0123456789abcdef0123456789abcdef01234567",
+		"github.com/org/repo@" + strings.Repeat("a", 7),
 		"github.com/org/repo/v2/cmd/x@v2.3.4",
 		"github.com/org/repo@v0.0.0-20250915201037-7f05d217867b",
 		"github.com/org/repo@v1.2.3-rc.1",
 	}
 	for _, s := range good {
-		if _, _, err := ParseTarget(s); err != nil {
+		pkg, version, err := ParseTarget(s)
+		if err != nil {
 			t.Errorf("ParseTarget(%q): %v", s, err)
+		}
+		if pkg+"@"+version != s || strings.Contains(version, "@") {
+			t.Errorf("ParseTarget(%q) = %q, %q", s, pkg, version)
 		}
 	}
 	bad := []string{
@@ -33,7 +38,8 @@ func TestParseTarget(t *testing.T) {
 		"github.com/org/repo@v1.2",
 		"github.com/org/repo@v1.2.3+meta",
 		"github.com/org/repo@ABCDEF1",
-		"github.com/org/repo@abc",
+		"github.com/org/repo@" + strings.Repeat("a", 6),
+		"github.com/org/repo@" + strings.Repeat("a", 41),
 		"../relative@v1.0.0",
 		"@v1.0.0",
 	}
@@ -50,6 +56,8 @@ func TestBinaryName(t *testing.T) {
 		{"github.com/org/repo", "github.com/org/repo", "repo"},
 		{"github.com/org/repo/v2", "github.com/org/repo/v2", "repo"},
 		{"github.com/org/repo/v2/cmd/x", "github.com/org/repo/v2", "x"},
+		// Only a "/vN" suffix is dropped; `go install` keeps gopkg.in's ".vN".
+		{"gopkg.in/tool.v3", "gopkg.in/tool.v3", "tool.v3"},
 	}
 	for _, c := range cases {
 		if got := BinaryName(c.pkg, c.mod); got != c.want {
@@ -59,11 +67,16 @@ func TestBinaryName(t *testing.T) {
 }
 
 func TestDefaultGoPrivate(t *testing.T) {
-	if got := DefaultGoPrivate("github.com/acme/lambdas/cmd/x"); got != "github.com/acme" {
-		t.Errorf("got %q", got)
-	}
-	if got := DefaultGoPrivate("gitlab.com/acme/x"); got != "" {
-		t.Errorf("got %q", got)
+	for pkg, want := range map[string]string{
+		"github.com/acme/lambdas/cmd/x": "github.com/acme",
+		"github.com/acme":               "github.com/acme",
+		"github.com":                    "",
+		"gitlab.com/acme/x":             "",
+		"":                              "",
+	} {
+		if got := DefaultGoPrivate(pkg); got != want {
+			t.Errorf("DefaultGoPrivate(%q) = %q, want %q", pkg, got, want)
+		}
 	}
 }
 
@@ -97,6 +110,36 @@ func TestEnvIsolation(t *testing.T) {
 		if m[k] != v {
 			t.Errorf("%s = %q, want %q", k, m[k], v)
 		}
+	}
+}
+
+func TestEnvModuleDownloadSettings(t *testing.T) {
+	get := func(o Options, key string) (string, bool) {
+		for _, kv := range Env(o) {
+			if k, v, _ := strings.Cut(kv, "="); k == key {
+				return v, true
+			}
+		}
+		return "", false
+	}
+
+	t.Setenv("GOPROXY", "") // restores the original value after the test
+	os.Unsetenv("GOPROXY")
+	if v, _ := get(Options{}, "GOPROXY"); v != "https://proxy.golang.org,direct" {
+		t.Errorf("default GOPROXY = %q", v)
+	}
+	t.Setenv("GOPROXY", "https://proxy.example.com")
+	if v, _ := get(Options{}, "GOPROXY"); v != "https://proxy.example.com" {
+		t.Errorf("GOPROXY = %q, want the site's setting", v)
+	}
+
+	// Without a token, git must keep using its normal credentials.
+	if v, ok := get(Options{}, "GIT_CONFIG_COUNT"); ok {
+		t.Errorf("GIT_CONFIG_COUNT = %q without a token", v)
+	}
+	want := "url.https://x-access-token:tok@github.com/.insteadOf"
+	if v, _ := get(Options{GitHubToken: "tok"}, "GIT_CONFIG_KEY_0"); v != want {
+		t.Errorf("GIT_CONFIG_KEY_0 = %q, want %q", v, want)
 	}
 }
 
