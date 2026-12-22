@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +100,16 @@ func TestBuildBootstrapNameCollision(t *testing.T) {
 	}
 }
 
+// The binary name becomes a zip entry and part of a shell command, so anything
+// that isn't a plain file name must be refused.
+func TestBuildRejectsInvalidBinaryName(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "a/b", "/abs", `a\b`, "a\x00b"} {
+		if _, err := Build(fakeBinary, name, []string{"serve"}); err == nil || !strings.Contains(err.Error(), "invalid binary name") {
+			t.Errorf("Build with binary name %q: err = %v, want invalid binary name", name, err)
+		}
+	}
+}
+
 func TestBuildRejectsNUL(t *testing.T) {
 	if _, err := Build(fakeBinary, "handler", []string{"a\x00b"}); err == nil {
 		t.Fatal("expected error")
@@ -110,18 +121,56 @@ func TestWriteFile(t *testing.T) {
 	if err := WriteFile(p, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
-	st1, _ := os.Stat(p)
+	st1, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st1.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, want 0644", st1.Mode())
+	}
 	if err := WriteFile(p, []byte("one")); err != nil {
 		t.Fatal(err)
 	}
-	st2, _ := os.Stat(p)
-	if !st1.ModTime().Equal(st2.ModTime()) {
-		t.Error("identical write rewrote the file")
+	// A rewrite would rename a new file into place. Comparing modification
+	// times isn't enough: two quick writes can get the same timestamp.
+	st2, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(st1, st2) {
+		t.Error("identical write replaced the file")
 	}
 	if err := WriteFile(p, []byte("two")); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(p); string(b) != "two" {
 		t.Errorf("content = %q", b)
+	}
+}
+
+func TestWriteFileErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(filepath.Join(file, "out.zip"), []byte("x")); err == nil {
+		t.Error("writing below a regular file succeeded")
+	}
+
+	// The destination can't be replaced: report it, and clean up.
+	dest := filepath.Join(dir, "out.zip")
+	if err := os.MkdirAll(filepath.Join(dest, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(dest, []byte("x")); err == nil {
+		t.Error("replacing a directory succeeded")
+	}
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".golambda-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Errorf("temporary files left behind: %v", leftovers)
 	}
 }
