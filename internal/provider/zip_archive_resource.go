@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,7 +93,10 @@ func (r *zipArchiveResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "Arguments to run the binary with. When set, `bootstrap` is a shell script that execs the binary (stored under its own name) with these arguments.",
 				ElementType:         types.StringType,
 				Optional:            true,
-				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.RegexMatches(regexp.MustCompile(`^[^\x00]*$`), "must not contain NUL bytes"))},
+				Validators: []validator.List{
+					listvalidator.NoNullValues(),
+					listvalidator.ValueStringsAre(stringvalidator.RegexMatches(regexp.MustCompile(`^[^\x00]*$`), "must not contain NUL bytes")),
+				},
 			},
 			"go_version": schema.StringAttribute{
 				MarkdownDescription: "Go toolchain version, like `1.27.4`. Defaults to `" + DefaultGoVersion + "`; the default may change in new provider releases.",
@@ -121,6 +125,7 @@ func (r *zipArchiveResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:            true,
 				Computed:            true,
 				Default:             listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{types.StringValue("lambda.norpc")})),
+				Validators:          []validator.List{listvalidator.NoNullValues()},
 			},
 			"ldflags": schema.StringAttribute{
 				MarkdownDescription: "Extra linker flags, appended to `" + build.FixedLDFlags + "`.",
@@ -437,9 +442,15 @@ func (r *zipArchiveResource) defaultOutputPath(sha string) string {
 }
 
 func (m zipArchiveModel) inputsKnown() bool {
-	return !m.Target.IsUnknown() && !m.SourceDir.IsUnknown() && !m.Args.IsUnknown() && !m.GoVersion.IsUnknown() &&
-		!m.GOOS.IsUnknown() && !m.GOARCH.IsUnknown() && !m.BuildTags.IsUnknown() &&
+	return !m.Target.IsUnknown() && !m.SourceDir.IsUnknown() && listKnown(m.Args) && !m.GoVersion.IsUnknown() &&
+		!m.GOOS.IsUnknown() && !m.GOARCH.IsUnknown() && listKnown(m.BuildTags) &&
 		!m.LDFlags.IsUnknown()
+}
+
+// listKnown reports whether l and all its elements are known. A known list can
+// have unknown elements.
+func listKnown(l types.List) bool {
+	return !l.IsUnknown() && !slices.ContainsFunc(l.Elements(), attr.Value.IsUnknown)
 }
 
 // sameInputs reports whether m would build the same archive already in state.

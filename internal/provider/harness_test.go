@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -28,7 +29,8 @@ import (
 
 const resourceType = "golambda_zip_archive"
 
-// attrs holds attribute values. Absent attributes are null.
+// attrs holds attribute values. Absent attributes are null. Lists are []string,
+// or []any if an element is unknown or null (nil).
 type attrs map[string]any
 
 var unknown = tftypes.UnknownValue
@@ -213,14 +215,20 @@ func (h *harness) encode(typ tftypes.Object, a attrs) *tfprotov6.DynamicValue {
 }
 
 func toValue(typ tftypes.Type, v any) tftypes.Value {
-	if list, ok := v.([]string); ok {
-		elems := []tftypes.Value{}
+	elems := []tftypes.Value{}
+	switch list := v.(type) {
+	case []string:
 		for _, s := range list {
 			elems = append(elems, tftypes.NewValue(tftypes.String, s))
 		}
-		return tftypes.NewValue(typ, elems)
+	case []any:
+		for _, e := range list {
+			elems = append(elems, tftypes.NewValue(tftypes.String, e))
+		}
+	default:
+		return tftypes.NewValue(typ, v)
 	}
-	return tftypes.NewValue(typ, v)
+	return tftypes.NewValue(typ, elems)
 }
 
 func (h *harness) decode(dv *tfprotov6.DynamicValue) attrs {
@@ -253,13 +261,23 @@ func (h *harness) decode(dv *tfprotov6.DynamicValue) attrs {
 		default:
 			var elems []tftypes.Value
 			err = val.As(&elems)
-			list := []string{}
+			list, mixed := []string{}, []any{}
 			for _, e := range elems {
-				var s string
-				err = errors.Join(err, e.As(&s))
-				list = append(list, s)
+				switch {
+				case !e.IsKnown():
+					mixed = append(mixed, unknown)
+				case e.IsNull():
+					mixed = append(mixed, nil)
+				default:
+					var s string
+					err = errors.Join(err, e.As(&s))
+					list, mixed = append(list, s), append(mixed, s)
+				}
 			}
 			out[name] = list
+			if len(list) != len(mixed) {
+				out[name] = mixed
+			}
 		}
 		if err != nil {
 			h.t.Fatalf("%s: %v", name, err)
@@ -268,14 +286,7 @@ func (h *harness) decode(dv *tfprotov6.DynamicValue) attrs {
 	return out
 }
 
-func equalAttr(a, b any) bool {
-	la, okA := a.([]string)
-	lb, okB := b.([]string)
-	if okA || okB {
-		return okA && okB && slices.Equal(la, lb)
-	}
-	return a == b
-}
+func equalAttr(a, b any) bool { return reflect.DeepEqual(a, b) }
 
 func requireEqualAttrs(t *testing.T, what string, got, want attrs) {
 	t.Helper()

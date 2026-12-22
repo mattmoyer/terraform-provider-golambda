@@ -122,6 +122,29 @@ func TestAccZipArchive(t *testing.T) {
 	})
 }
 
+// An argument that contains another resource's ID isn't known until apply, so
+// the build waits for it.
+func TestAccZipArchiveUnknownArg(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: config(t.TempDir(), helloA, `args = ["--queue=${terraform_data.queue.id}"]`) +
+					"resource \"terraform_data\" \"queue\" {}\n",
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(addr, tfjsonpath.New("output_sha256")),
+					},
+				},
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources["terraform_data.queue"].Primary.ID
+					return checkZipFile(addr, "bootstrap", "#!/bin/sh\nexec \"$LAMBDA_TASK_ROOT/hello\" '--queue="+id+"'\n")(s)
+				},
+			},
+		},
+	})
+}
+
 func TestAccZipArchivePlanFailures(t *testing.T) {
 	cache := t.TempDir()
 	resource.Test(t, resource.TestCase{

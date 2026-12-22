@@ -275,6 +275,51 @@ func TestPlanWithUnknownInput(t *testing.T) {
 	}
 }
 
+// A list can be known while one of its elements isn't.
+func TestPlanWithUnknownListElement(t *testing.T) {
+	for name, c := range map[string]struct {
+		partial []any
+		final   []string
+		built   func(h *harness, state attrs) bool // whether the build used final
+	}{
+		"args": {[]any{"serve", unknown}, []string{"serve", "queue-1"}, func(h *harness, state attrs) bool {
+			script := readArchive(h.t, state["output_path"].(string))["bootstrap"]
+			return strings.HasSuffix(script, " 'serve' 'queue-1'\n")
+		}},
+		"build_tags": {[]any{unknown, "b"}, []string{"a", "b"}, func(h *harness, _ attrs) bool {
+			return slices.Contains(h.lines("build.args"), "-tags=a,b")
+		}},
+	} {
+		for _, action := range []string{"create", "update"} {
+			t.Run(name+" "+action, func(t *testing.T) {
+				h := newHarness(t, nil)
+				config := attrs{"target": testTarget}
+				var prior attrs
+				if action == "update" {
+					prior = h.deploy(nil, config)
+				}
+				h.builds()
+				planned := h.plan(prior, with(config, name, c.partial))
+				if h.builds() != 0 {
+					t.Error("built with an unknown element")
+				}
+				for _, out := range []string{"id", "output_path", "output_sha256", "output_base64sha256", "output_size", "resolved_version"} {
+					if planned[out] != any(unknown) {
+						t.Errorf("%s = %v, want unknown", out, planned[out])
+					}
+				}
+
+				state, diags := h.tryApply(prior, with(planned, name, c.final), with(config, name, c.final))
+				requireNoDiags(t, diags)
+				requireArchive(t, state)
+				if !c.built(h, state) {
+					t.Errorf("the archive wasn't built with %s = %q", name, c.final)
+				}
+			})
+		}
+	}
+}
+
 func TestDestroy(t *testing.T) {
 	h := newHarness(t, nil)
 	state := h.deploy(nil, attrs{"target": testTarget})
@@ -544,6 +589,8 @@ func TestValidateResourceConfig(t *testing.T) {
 		"unknown target":      {"target": unknown},
 		"unknown go_version":  with(base, "go_version", unknown),
 		"unknown output_path": with(base, "output_path", unknown),
+		"unknown lists":       with(with(base, "args", unknown), "build_tags", unknown),
+		"unknown elements":    with(with(base, "args", []any{"a", unknown}), "build_tags", []any{"a", unknown}),
 		"everything": {
 			"target": testTarget, "args": []string{"", "a b"}, "go_version": "1.28rc1", "goos": "linux", "goarch": "386",
 			"build_tags": []string{}, "ldflags": "", "output_path": "fn.zip",
@@ -563,6 +610,8 @@ func TestValidateResourceConfig(t *testing.T) {
 		"branch":            {attrs{"target": "github.com/acme/x@main"}, "Invalid target", "target"},
 		"empty source_dir":  {attrs{"source_dir": ""}, "Invalid Attribute Value Length", "source_dir"},
 		"empty output_path": {with(base, "output_path", ""), "Invalid Attribute Value Length", "output_path"},
+		"null arg":          {with(base, "args", []any{"a", nil}), "Null List Value", "args"},
+		"null build tag":    {with(base, "build_tags", []any{"a", nil}), "Null List Value", "build_tags"},
 		"go prefix":         {with(base, "go_version", "go1.27.4"), "Invalid go_version", "go_version"},
 		"go_version latest": {with(base, "go_version", "latest"), "Invalid go_version", "go_version"},
 		"goos":              {with(base, "goos", "Linux"), "Invalid Attribute Value Match", "goos"},
