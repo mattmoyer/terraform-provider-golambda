@@ -147,6 +147,11 @@ func TestAccZipArchivePlanFailures(t *testing.T) {
 				PlanOnly:    true,
 				ExpectError: regexp.MustCompile(`not found`),
 			},
+			{
+				Config:      config(cache, helloA, `output_path = ""`),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`output_path\s+string\s+length\s+must\s+be\s+at\s+least\s+1`),
+			},
 		},
 	})
 }

@@ -130,6 +130,7 @@ func (r *zipArchiveResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				MarkdownDescription: "Where to write the archive. Defaults to a path under the provider's `cache_dir` named after the archive's SHA-256, so it only changes when the contents do.",
 				Optional:            true,
 				Computed:            true,
+				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"output_sha256": schema.StringAttribute{
 				MarkdownDescription: "SHA-256 of the archive, hex encoded.",
@@ -414,7 +415,7 @@ func (r *zipArchiveResource) produce(ctx context.Context, m zipArchiveModel) (ar
 		resolvedVersion: res.ResolvedVersion,
 	}
 	art.path = r.defaultOutputPath(art.sha256)
-	if p := m.OutputPath; !p.IsUnknown() && !p.IsNull() && p.ValueString() != "" {
+	if p := m.OutputPath; !p.IsUnknown() && !p.IsNull() {
 		art.path = p.ValueString()
 	}
 	if err := archive.WriteFile(art.path, zipBytes); err != nil {
