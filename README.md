@@ -60,8 +60,9 @@ See [docs/](docs/) for every attribute.
   `exec "$LAMBDA_TASK_ROOT/<binary>" <args...>`. This is useful for binaries
   that also work as CLI tools.
 - **Missing files.** If `output_path` disappears (for example, on a fresh
-  CI worker), refresh rebuilds it. The default `output_path` is named
-  after the archive's SHA-256, so it only changes when the contents do.
+  CI worker), refresh rebuilds it. If the rebuild fails, so does the plan.
+  The default `output_path` is named after the archive's SHA-256, so it only
+  changes when the contents do.
 - **Caching.** The provider relies on Go's own module and build caches in
   `cache_dir` and has no cache of its own.
 
@@ -83,6 +84,9 @@ environment-only config and is redacted from error messages. By default,
 - A `source_dir` build runs on every plan. With a cold cache (a fresh
   worker), that's a full compile, the same as a `target` build after its
   archive file goes missing.
+- `tofu destroy` runs a normal plan first, so it fails if an archive is missing
+  and can't be rebuilt. Use `tofu destroy -refresh=false`, or remove the
+  resource from the configuration and apply.
 - If an input depends on a value that is only known after apply, the hash is
   unknown at plan time and the build happens during apply.
 - Zip bytes are only guaranteed stable for a given provider release, because

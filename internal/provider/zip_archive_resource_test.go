@@ -156,6 +156,42 @@ func TestAccZipArchivePlanFailures(t *testing.T) {
 	})
 }
 
+// On a worker without the archive, a target that can't be fetched must fail the
+// plan, but removing the resource must still destroy it.
+func TestAccZipArchiveMissingAndUnfetchable(t *testing.T) {
+	cache := t.TempDir()
+	loseModule := func() {
+		removeOutputs(t, cache)
+		if err := os.RemoveAll(cache + "/gomodcache"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOPROXY", "http://127.0.0.1:1")
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: config(cache, helloA, ""),
+			},
+			{
+				PreConfig:   loseModule,
+				Config:      config(cache, helloA, ""),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Error: Go build failed`),
+			},
+			{
+				PreConfig: loseModule,
+				Config:    fmt.Sprintf("provider \"golambda\" {\n  cache_dir = %q\n}\n", cache),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroy),
+					},
+				},
+			},
+		},
+	})
+}
+
 func removeOutputs(t *testing.T, cache string) {
 	t.Helper()
 	if err := os.RemoveAll(cache + "/out"); err != nil {
