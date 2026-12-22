@@ -242,6 +242,54 @@ func TestLocalSourceChangeKeepsSharedArchive(t *testing.T) {
 	requireArchive(t, x)
 }
 
+// An output_path that isn't known yet must not be planned as the default path.
+func TestPlanWithUnknownOutputPath(t *testing.T) {
+	target, local := attrs{"target": testTarget}, attrs{"source_dir": t.TempDir()}
+	oldPath := filepath.Join(t.TempDir(), "old.zip")
+	for name, c := range map[string]struct {
+		prior, config attrs // a nil prior is a create
+	}{
+		"create target":                       {nil, target},
+		"create source_dir":                   {nil, local},
+		"update target, was default path":     {target, target},
+		"update target, was custom path":      {with(target, "output_path", oldPath), target},
+		"update source_dir, was default path": {local, local},
+		"update source_dir, was custom path":  {with(local, "output_path", oldPath), local},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			var prior attrs
+			if c.prior != nil {
+				prior = h.deploy(nil, c.prior)
+			}
+			h.binary("binary-2") // for source_dir, the source changes too
+			h.builds()
+			planned := h.plan(prior, with(c.config, "output_path", unknown))
+			if h.builds() != 0 {
+				t.Error("built with an unknown output_path")
+			}
+			for _, out := range []string{"id", "output_path", "output_sha256", "output_base64sha256", "output_size", "resolved_version"} {
+				if planned[out] != any(unknown) {
+					t.Errorf("%s = %v, want unknown", out, planned[out])
+				}
+			}
+
+			path := filepath.Join(t.TempDir(), "new.zip")
+			config := with(c.config, "output_path", path)
+			state, diags := h.tryApply(prior, with(planned, "output_path", path), config)
+			requireNoDiags(t, diags)
+			requireArchive(t, state)
+			if got := readArchive(t, path)["bootstrap"]; got != "binary-2" {
+				t.Errorf("bootstrap = %q", got)
+			}
+			if _, err := os.Stat(h.defaultPath(state)); !os.IsNotExist(err) {
+				t.Errorf("the archive was also written to the default path (stat error: %v)", err)
+			}
+			requireEqualAttrs(t, "next plan", h.plan(state, config), state)
+		})
+	}
+}
+
 // If an input isn't known yet, the build waits for apply.
 func TestPlanWithUnknownInput(t *testing.T) {
 	h := newHarness(t, nil)

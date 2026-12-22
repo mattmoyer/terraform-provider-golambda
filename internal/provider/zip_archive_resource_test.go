@@ -325,6 +325,58 @@ func TestAccZipArchiveLocal(t *testing.T) {
 	})
 }
 
+// An output_path that contains another resource's ID isn't known until apply,
+// so the build waits for it.
+func TestAccZipArchiveUnknownOutputPath(t *testing.T) {
+	cache, src, out := t.TempDir(), t.TempDir(), t.TempDir()
+	writeLocalModule(t, src, localMainA)
+	target, local := fmt.Sprintf("target = %q", helloA), fmt.Sprintf("source_dir = %q", src+"/cmd/handler")
+	// Each generation replaces terraform_data.name, which changes its ID.
+	step := func(generation int, source string, action plancheck.ResourceActionType) resource.TestStep {
+		return resource.TestStep{
+			Config: fmt.Sprintf(`
+provider "golambda" {
+  cache_dir = %q
+}
+
+resource "terraform_data" "name" {
+  triggers_replace = %d
+}
+
+resource "golambda_zip_archive" "test" {
+  %s
+  output_path = "%s/${terraform_data.name.id}.zip"
+}
+`, cache, generation, source, out),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, action),
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("output_path")),
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("output_sha256")),
+				},
+			},
+			Check: resource.ComposeTestCheckFunc(
+				func(s *terraform.State) error {
+					want := out + "/" + s.RootModule().Resources["terraform_data.name"].Primary.ID + ".zip"
+					return resource.TestCheckResourceAttr(addr, "output_path", want)(s)
+				},
+				checkZipEntries(addr, "bootstrap"),
+			),
+		}
+	}
+	sourceChange := step(4, local, plancheck.ResourceActionUpdate)
+	sourceChange.PreConfig = func() { writeLocalModule(t, src, "package main\n\nfunc main() { println(\"b\") }\n") }
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviders,
+		Steps: []resource.TestStep{
+			step(1, target, plancheck.ResourceActionCreate),
+			step(2, target, plancheck.ResourceActionUpdate), // only the path changes
+			step(3, local, plancheck.ResourceActionUpdate),
+			sourceChange,
+		},
+	})
+}
+
 func TestAccZipArchiveLocalPlanFailures(t *testing.T) {
 	cache, src := t.TempDir(), t.TempDir()
 	writeLocalModule(t, src, "package main\n\nfunc main() { undefined() }\n")
