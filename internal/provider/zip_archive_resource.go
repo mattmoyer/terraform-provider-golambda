@@ -198,7 +198,7 @@ func (r *zipArchiveResource) ModifyPlan(ctx context.Context, req resource.Modify
 	if configuredPath.IsNull() {
 		plan.OutputPath = types.StringUnknown()
 	}
-	if !plan.inputsKnown() {
+	if configuredPath.IsUnknown() || !plan.inputsKnown() {
 		// Depends on values that don't exist yet; build at apply.
 		return
 	}
