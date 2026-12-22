@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -23,6 +25,23 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// listFiles returns the paths under dir, or nil if it doesn't exist.
+func listFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		files = append(files, path)
+		return err
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 // requireArchive checks that the outputs describe the file at output_path.
@@ -311,6 +330,97 @@ func TestLocalSourceChangeKeepsSharedArchive(t *testing.T) {
 	h.binary("binary-1")
 	requireEqualAttrs(t, "y's plan", h.plan(y, configY), y)
 	requireArchive(t, x)
+}
+
+func TestRemovingOutputPathRestoresDefault(t *testing.T) {
+	h := newHarness(t, nil)
+	for name, config := range map[string]attrs{
+		"target":     {"target": testTarget},
+		"source_dir": {"source_dir": t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := h.deploy(nil, with(config, "output_path", filepath.Join(t.TempDir(), "fn.zip")))
+			planned := h.plan(state, config)
+			requireEqualAttrs(t, "plan", planned, with(state, "output_path", h.defaultPath(state)))
+
+			updated, diags := h.tryApply(state, planned, config)
+			requireNoDiags(t, diags)
+			requireArchive(t, updated)
+			requireEqualAttrs(t, "next plan", h.plan(updated, config), updated)
+		})
+	}
+}
+
+// A default path follows cache_dir, and the old cache_dir is left alone: it may
+// be another machine's.
+func TestChangingCacheDirMovesDefaultPath(t *testing.T) {
+	for source, config := range map[string]attrs{
+		"target":     {"target": testTarget},
+		"source_dir": {"source_dir": t.TempDir()},
+	} {
+		for name, damage := range map[string]func(t *testing.T, cache string) error{
+			"old archive present": func(*testing.T, string) error { return nil },
+			"old archive missing": func(_ *testing.T, cache string) error { return os.RemoveAll(filepath.Join(cache, "out")) },
+			"old cache_dir gone":  func(_ *testing.T, cache string) error { return os.RemoveAll(cache) },
+			"old cache_dir read-only": func(t *testing.T, cache string) error {
+				t.Cleanup(func() { os.Chmod(cache, 0o755) }) // so it can be removed
+				return errors.Join(os.RemoveAll(filepath.Join(cache, "out")), os.Chmod(cache, 0o555))
+			},
+		} {
+			t.Run(source+", "+name, func(t *testing.T) {
+				h := newHarness(t, nil)
+				state := h.deploy(nil, config)
+				old := h.changeCacheDir()
+				if err := damage(t, old); err != nil {
+					t.Fatal(err)
+				}
+				before := listFiles(t, old)
+
+				refreshed, diags := h.read(state)
+				requireNoDiags(t, diags)
+				requireEqualAttrs(t, "refreshed state", refreshed, state)
+				planned := h.plan(refreshed, config)
+				requireEqualAttrs(t, "plan", planned, with(state, "output_path", h.defaultPath(state)))
+				updated, diags := h.tryApply(refreshed, planned, config)
+				requireNoDiags(t, diags)
+				requireArchive(t, updated)
+
+				refreshed, diags = h.read(updated)
+				requireNoDiags(t, diags)
+				requireEqualAttrs(t, "next plan", h.plan(refreshed, config), updated)
+				if after := listFiles(t, old); !slices.Equal(after, before) {
+					t.Errorf("files in the old cache_dir = %q, want %q", after, before)
+				}
+			})
+		}
+	}
+}
+
+// A configured path doesn't follow cache_dir, even if it looks like a default.
+func TestChangingCacheDirKeepsConfiguredPath(t *testing.T) {
+	for source, config := range map[string]attrs{
+		"target":     {"target": testTarget},
+		"source_dir": {"source_dir": t.TempDir()},
+	} {
+		for name, choose := range map[string]func(h *harness) string{
+			"custom path":      func(*harness) string { return filepath.Join(t.TempDir(), "fn.zip") },
+			"old default path": func(h *harness) string { return h.plan(nil, config)["output_path"].(string) },
+		} {
+			t.Run(source+", "+name, func(t *testing.T) {
+				h := newHarness(t, nil)
+				config := with(config, "output_path", choose(h))
+				state := h.deploy(nil, config)
+				h.changeCacheDir()
+				if err := os.Remove(state["output_path"].(string)); err != nil {
+					t.Fatal(err)
+				}
+				refreshed, diags := h.read(state)
+				requireNoDiags(t, diags)
+				requireEqualAttrs(t, "plan", h.plan(refreshed, config), state)
+				requireArchive(t, state)
+			})
+		}
+	}
 }
 
 // An output_path that isn't known yet must not be planned as the default path.

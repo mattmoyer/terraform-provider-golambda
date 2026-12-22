@@ -89,6 +89,12 @@ environment-only config and is redacted from error messages. By default,
   resource from the configuration and apply.
 - If an input depends on a value that is only known after apply, the hash is
   unknown at plan time and the build happens during apply.
+- Without `output_path`, the archive's path depends on `cache_dir`. Machines
+  that share state but have different cache directories (for example, different
+  home directories) plan an in-place `output_path` update with the same hash
+  when they alternate, and a Lambda function that uses it as `filename` may be
+  updated too. Setting `output_path` or using the same `cache_dir` everywhere
+  avoids this.
 - Zip bytes are only guaranteed stable for a given provider release, because
   `compress/flate` output can change between Go versions. The default
   `go_version` can also change between provider releases.

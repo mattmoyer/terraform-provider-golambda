@@ -122,6 +122,72 @@ func TestAccZipArchive(t *testing.T) {
 	})
 }
 
+// defaultPathIn matches a default output_path under cache.
+func defaultPathIn(cache string) knownvalue.Check {
+	return knownvalue.StringRegexp(regexp.MustCompile(`^` + regexp.QuoteMeta(cache) + `/out/v1/[0-9a-f]{64}\.zip$`))
+}
+
+// Each step also checks that the plan after it is empty.
+func TestAccZipArchiveRemoveOutputPath(t *testing.T) {
+	cache, custom := t.TempDir(), t.TempDir()+"/custom.zip"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: config(cache, helloA, fmt.Sprintf("output_path = %q", custom)),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("output_path"), knownvalue.StringExact(custom)),
+				},
+			},
+			{
+				Config: config(cache, helloA, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(addr, tfjsonpath.New("output_path"), defaultPathIn(cache)),
+						plancheck.ExpectResourceAction("terraform_data.dep", plancheck.ResourceActionNoop),
+					},
+				},
+				Check: checkZipEntries(addr, "bootstrap"),
+			},
+		},
+	})
+}
+
+// A default output_path follows cache_dir. The missing archive isn't restored
+// in the old one, which may be another machine's.
+func TestAccZipArchiveChangeCacheDir(t *testing.T) {
+	oldCache, newCache := t.TempDir(), t.TempDir()
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testProviders,
+		Steps: []resource.TestStep{
+			{
+				Config: config(oldCache, helloA, ""),
+			},
+			{
+				PreConfig: func() { removeOutputs(t, oldCache) },
+				Config:    config(newCache, helloA, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(addr, tfjsonpath.New("output_path"), defaultPathIn(newCache)),
+						plancheck.ExpectResourceAction("terraform_data.dep", plancheck.ResourceActionNoop),
+					},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					checkZipEntries(addr, "bootstrap"),
+					func(*terraform.State) error {
+						if _, err := os.Stat(oldCache + "/out"); !os.IsNotExist(err) {
+							return fmt.Errorf("the old cache_dir was written to (stat: %v)", err)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
 // An argument that contains another resource's ID isn't known until apply, so
 // the build waits for it.
 func TestAccZipArchiveUnknownArg(t *testing.T) {

@@ -119,6 +119,17 @@ func (h *harness) configure(config attrs) []*tfprotov6.Diagnostic {
 	return resp.Diagnostics
 }
 
+// changeCacheDir reconfigures the provider with a new cache_dir and returns the
+// old one.
+func (h *harness) changeCacheDir() string {
+	h.t.Helper()
+	old := h.cache
+	h.cache = h.t.TempDir()
+	h.installGo(DefaultGoVersion)
+	requireNoDiags(h.t, h.configure(attrs{"cache_dir": h.cache}))
+	return old
+}
+
 func (h *harness) installGo(version string) {
 	h.t.Helper()
 	bin := toolchain.GoBinary(filepath.Join(h.cache, "toolchains", toolchain.ModuleVersion(version, runtime.GOOS, runtime.GOARCH)))
