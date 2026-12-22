@@ -191,6 +191,57 @@ func TestLocalSourceIsRebuiltEveryPlan(t *testing.T) {
 	requireArchive(t, planned)
 }
 
+// No configured value changes when a local source does, so the prior
+// output_path must not be kept as if it were configured.
+func TestLocalSourceChangeMovesDefaultPath(t *testing.T) {
+	h := newHarness(t, nil)
+	config := attrs{"source_dir": t.TempDir()}
+	state := h.deploy(nil, config)
+
+	h.binary("binary-2")
+	planned := h.plan(state, config)
+	requireArchive(t, planned)
+	if planned["output_sha256"] == state["output_sha256"] {
+		t.Fatal("the source change wasn't planned")
+	}
+	if got, want := planned["output_path"], h.defaultPath(planned); got != want {
+		t.Errorf("planned output_path = %v, want %v", got, want)
+	}
+	requireArchive(t, state) // the old archive is untouched
+
+	updated, diags := h.tryApply(state, planned, config)
+	requireNoDiags(t, diags)
+	requireEqualAttrs(t, "state", updated, planned)
+	requireArchive(t, updated)
+	requireArchive(t, state)
+	requireEqualAttrs(t, "next plan", h.plan(updated, config), updated)
+}
+
+// Resources that build identical bytes share a default path, so changing one
+// must not overwrite the other's archive.
+func TestLocalSourceChangeKeepsSharedArchive(t *testing.T) {
+	h := newHarness(t, nil)
+	configX, configY := attrs{"source_dir": t.TempDir()}, attrs{"source_dir": t.TempDir()}
+	x, y := h.deploy(nil, configX), h.deploy(nil, configY)
+	if x["output_path"] != y["output_path"] {
+		t.Fatalf("identical archives are at %v and %v", x["output_path"], y["output_path"])
+	}
+
+	// Only x's source changes. A plan alone writes the new archive.
+	h.binary("binary-2")
+	planned := h.plan(x, configX)
+	requireArchive(t, y)
+
+	x, diags := h.tryApply(x, planned, configX)
+	requireNoDiags(t, diags)
+	requireArchive(t, x)
+	requireArchive(t, y)
+
+	h.binary("binary-1")
+	requireEqualAttrs(t, "y's plan", h.plan(y, configY), y)
+	requireArchive(t, x)
+}
+
 // If an input isn't known yet, the build waits for apply.
 func TestPlanWithUnknownInput(t *testing.T) {
 	h := newHarness(t, nil)

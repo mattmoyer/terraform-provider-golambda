@@ -246,6 +246,8 @@ func TestAccZipArchiveLocal(t *testing.T) {
 	dir := src + "/cmd/handler"
 	sameHash := statecheck.CompareValue(compare.ValuesSame())
 	diffHash := statecheck.CompareValue(compare.ValuesDiffer())
+	// The default output_path is named after the hash, so it changes too.
+	diffPath := statecheck.CompareValue(compare.ValuesDiffer())
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testProviders,
 		Steps: []resource.TestStep{
@@ -259,6 +261,7 @@ func TestAccZipArchiveLocal(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameHash.AddStateValue(addr, tfjsonpath.New("output_sha256")),
 					diffHash.AddStateValue(addr, tfjsonpath.New("output_sha256")),
+					diffPath.AddStateValue(addr, tfjsonpath.New("output_path")),
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("resolved_version"), knownvalue.Null()),
 				},
 				Check: checkZipEntries(addr, "bootstrap"),
@@ -289,6 +292,7 @@ func TestAccZipArchiveLocal(t *testing.T) {
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					diffHash.AddStateValue(addr, tfjsonpath.New("output_sha256")),
+					diffPath.AddStateValue(addr, tfjsonpath.New("output_path")),
 				},
 			},
 			{
