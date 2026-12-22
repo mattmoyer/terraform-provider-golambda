@@ -275,7 +275,7 @@ func compile(ctx context.Context, r *runner, o Options, work string, info *pkgIn
 	if pkg == "" {
 		pkg = path.Join(info.Module.Path, strings.TrimPrefix(rel, "./"))
 	}
-	name := BinaryName(pkg, info.Module.Path)
+	name := BinaryName(pkg)
 	binPath := filepath.Join(work, "out", name)
 
 	args := append([]string{"build", "-trimpath", "-buildvcs=false"}, extraFlags...)
@@ -317,16 +317,30 @@ func LocalModulePath(dir string) string {
 	}
 }
 
-// BinaryName mirrors the go command: the last import path element, skipping a
-// trailing major-version suffix of the module path.
-func BinaryName(pkg, modPath string) string {
-	base := path.Base(pkg)
-	if pkg == modPath {
-		if prefix, major, ok := module.SplitPathVersion(modPath); ok && strings.HasPrefix(major, "/") {
-			return path.Base(prefix)
+// BinaryName returns the name the go command gives the executable for import
+// path pkg: the last path element, or the one before it if the last is a major
+// version like "v2". A single-element path is always kept. This is
+// exeFromImportPath in cmd/go/internal/load.
+func BinaryName(pkg string) string {
+	dir, elem := path.Split(pkg)
+	if dir != "" && isVersionElement(elem) {
+		return path.Base(dir)
+	}
+	return elem
+}
+
+// isVersionElement reports whether s is "v" and a major version of 2 or more,
+// without leading zeros. It matches the go command's function of the same name.
+func isVersionElement(s string) bool {
+	if len(s) < 2 || s[0] != 'v' || s[1] == '0' || s == "v1" {
+		return false
+	}
+	for _, c := range s[1:] {
+		if c < '0' || c > '9' {
+			return false
 		}
 	}
-	return base
+	return true
 }
 
 type runner struct {

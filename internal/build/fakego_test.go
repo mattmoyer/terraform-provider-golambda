@@ -131,6 +131,7 @@ func TestBuildRemoteCommands(t *testing.T) {
 	}{
 		{"github.com/acme/repo/cmd/handler", "github.com/acme/repo", "./cmd/handler", "handler"},
 		{"github.com/acme/repo", "github.com/acme/repo", ".", "repo"},
+		{"github.com/acme/repo/cmd/tool/v2", "github.com/acme/repo", "./cmd/tool/v2", "tool"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := newFakeGo(t)

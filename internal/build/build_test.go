@@ -7,6 +7,7 @@ import (
 	"debug/elf"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -50,18 +51,74 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
+// binaryNameCases are main packages in directory dir of module mod. The names
+// come from `go list -f '{{.Target}}'`; TestBinaryNameMatchesGo checks them.
+var binaryNameCases = []struct{ mod, dir, want string }{
+	{"github.com/org/repo", "cmd/handler", "handler"},
+	{"github.com/org/repo", ".", "repo"},
+	{"github.com/org/repo/v2", ".", "repo"},
+	{"github.com/org/repo/v2", "cmd/x", "x"},
+	// A version directory is skipped wherever the package is in the module.
+	{"github.com/org/repo", "v2", "repo"},
+	{"github.com/org/repo", "cmd/tool/v2", "tool"},
+	{"github.com/org/repo", "cmd/tool/v10", "tool"},
+	{"github.com/org/repo/v2", "cmd/tool/v3", "tool"},
+	{"github.com/org/repo", "cmd/v2/v3", "v2"}, // only one element is skipped
+	// These aren't major version suffixes.
+	{"github.com/org/repo", "cmd/tool/v", "v"},
+	{"github.com/org/repo", "cmd/tool/v0", "v0"},
+	{"github.com/org/repo", "cmd/tool/v1", "v1"},
+	{"github.com/org/repo", "cmd/tool/v01", "v01"},
+	{"github.com/org/repo", "cmd/tool/v2beta", "v2beta"},
+	// Only a "/vN" suffix is dropped; `go install` keeps gopkg.in's ".vN".
+	{"gopkg.in/tool.v3", ".", "tool.v3"},
+	{"gopkg.in/tool.v3", "cmd/x/v2", "x"},
+	// There's nothing before a single element to use instead.
+	{"v2", ".", "v2"},
+	{"v2", "v3", "v2"},
+}
+
 func TestBinaryName(t *testing.T) {
-	cases := []struct{ pkg, mod, want string }{
-		{"github.com/org/repo/cmd/handler", "github.com/org/repo", "handler"},
-		{"github.com/org/repo", "github.com/org/repo", "repo"},
-		{"github.com/org/repo/v2", "github.com/org/repo/v2", "repo"},
-		{"github.com/org/repo/v2/cmd/x", "github.com/org/repo/v2", "x"},
-		// Only a "/vN" suffix is dropped; `go install` keeps gopkg.in's ".vN".
-		{"gopkg.in/tool.v3", "gopkg.in/tool.v3", "tool.v3"},
+	for _, c := range binaryNameCases {
+		pkg := path.Join(c.mod, c.dir)
+		if got := BinaryName(pkg); got != c.want {
+			t.Errorf("BinaryName(%q) = %q, want %q", pkg, got, c.want)
+		}
 	}
-	for _, c := range cases {
-		if got := BinaryName(c.pkg, c.mod); got != c.want {
-			t.Errorf("BinaryName(%q, %q) = %q, want %q", c.pkg, c.mod, got, c.want)
+}
+
+// TestBinaryNameMatchesGo compares BinaryName with the real go command.
+func TestBinaryNameMatchesGo(t *testing.T) {
+	goBin := filepath.Join(hostGoRoot(t), "bin", "go")
+	env := Env(Options{CacheDir: t.TempDir(), GOOS: "linux", GOARCH: "arm64"})
+	for _, c := range binaryNameCases {
+		root := t.TempDir()
+		dir := filepath.Join(root, filepath.FromSlash(c.dir))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+c.mod+"\n\ngo 1.24\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(goBin, "list", "-f", "{{.ImportPath}} {{.Target}}", ".")
+		cmd.Dir, cmd.Env = dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list in %s of %s: %v\n%s", c.dir, c.mod, err, out)
+		}
+		pkg, target, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+		if want := path.Join(c.mod, c.dir); pkg != want {
+			t.Fatalf("go list reports import path %q, want %q", pkg, want)
+		}
+		goName := filepath.Base(target)
+		if goName != c.want {
+			t.Errorf("%s: go names the binary %q, test table says %q", pkg, goName, c.want)
+		}
+		if got := BinaryName(pkg); got != goName {
+			t.Errorf("BinaryName(%q) = %q, go names it %q", pkg, got, goName)
 		}
 	}
 }
