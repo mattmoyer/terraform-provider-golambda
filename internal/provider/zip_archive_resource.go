@@ -254,9 +254,10 @@ func (r *zipArchiveResource) Update(ctx context.Context, req resource.UpdateRequ
 }
 
 // buildForApply rebuilds (cheap with a warm Go build cache) and checks the
-// result matches what the plan promised.
+// result matches what the plan promised. It checks before writing, because
+// another resource may be using the archive at the planned path.
 func (r *zipArchiveResource) buildForApply(ctx context.Context, plan *zipArchiveModel) diag.Diagnostics {
-	art, diags := r.produce(ctx, *plan)
+	art, diags := r.build(ctx, *plan)
 	if diags.HasError() {
 		return diags
 	}
@@ -265,6 +266,9 @@ func (r *zipArchiveResource) buildForApply(ctx context.Context, plan *zipArchive
 			fmt.Sprintf("Building %s for %s/%s with Go %s produced an archive with SHA-256 %s, but the plan expected %s. "+
 				"The build is not reproducible across these runs (for example, the source, its dependencies or the Go toolchain differ between the plan and apply environments). Re-run the plan.",
 				plan.source(), plan.GOOS.ValueString(), plan.GOARCH.ValueString(), plan.GoVersion.ValueString(), art.sha256, want.ValueString()))
+		return diags
+	}
+	if diags.Append(art.write()...); diags.HasError() {
 		return diags
 	}
 	art.apply(plan)
@@ -328,6 +332,16 @@ func (r *zipArchiveResource) Delete(context.Context, resource.DeleteRequest, *re
 type artifact struct {
 	path, sha256, base64sha256, resolvedVersion string
 	size                                        int64
+	data                                        []byte
+}
+
+// write writes the archive to its path.
+func (a artifact) write() diag.Diagnostics {
+	var diags diag.Diagnostics
+	if err := archive.WriteFile(a.path, a.data); err != nil {
+		diags.AddError("Failed to write archive", err.Error())
+	}
+	return diags
 }
 
 func (a artifact) apply(m *zipArchiveModel) {
@@ -342,8 +356,21 @@ func (a artifact) apply(m *zipArchiveModel) {
 	}
 }
 
-// produce fetches the toolchain, builds the binary, and writes the archive.
+// produce builds the archive and writes it.
 func (r *zipArchiveResource) produce(ctx context.Context, m zipArchiveModel) (artifact, diag.Diagnostics) {
+	art, diags := r.build(ctx, m)
+	if diags.HasError() {
+		return artifact{}, diags
+	}
+	if diags.Append(art.write()...); diags.HasError() {
+		return artifact{}, diags
+	}
+	return art, diags
+}
+
+// build fetches the toolchain and builds the binary and the archive, without
+// writing the archive to its path.
+func (r *zipArchiveResource) build(ctx context.Context, m zipArchiveModel) (artifact, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	target, sourceDir := m.Target.ValueString(), m.SourceDir.ValueString()
 	// pkg is used to choose GOPRIVATE: the target's package, or the local
@@ -424,14 +451,11 @@ func (r *zipArchiveResource) produce(ctx context.Context, m zipArchiveModel) (ar
 		base64sha256:    base64.StdEncoding.EncodeToString(sum[:]),
 		size:            int64(len(zipBytes)),
 		resolvedVersion: res.ResolvedVersion,
+		data:            zipBytes,
 	}
 	art.path = r.defaultOutputPath(art.sha256)
 	if p := m.OutputPath; !p.IsUnknown() && !p.IsNull() {
 		art.path = p.ValueString()
-	}
-	if err := archive.WriteFile(art.path, zipBytes); err != nil {
-		diags.AddError("Failed to write archive", err.Error())
-		return artifact{}, diags
 	}
 	tflog.Info(ctx, "built lambda archive", map[string]any{
 		"source": m.source(), "resolved_version": res.ResolvedVersion, "sha256": art.sha256,

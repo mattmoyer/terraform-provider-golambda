@@ -606,6 +606,39 @@ func TestApplyRejectsDifferentArchive(t *testing.T) {
 	requireError(t, diags, "", "Non-reproducible build")
 }
 
+// A rejected build must not touch the planned path: with the default path,
+// another resource may be using the archive there.
+func TestApplyRejectedArchiveIsNotWritten(t *testing.T) {
+	for name, path := range map[string]string{"default path": "", "configured path": filepath.Join(t.TempDir(), "out.zip")} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			config := attrs{"target": testTarget}
+			if path != "" {
+				config["output_path"] = path
+			}
+			other := h.deploy(nil, config)
+			planned := h.plan(nil, config)
+			if planned["output_path"] != other["output_path"] {
+				t.Fatalf("planned output_path = %v, want the shared %v", planned["output_path"], other["output_path"])
+			}
+			before := listFiles(t, h.cache)
+
+			h.binary("binary-2")
+			_, diags := h.tryApply(nil, planned, config)
+			requireError(t, diags, "", "Non-reproducible build")
+			requireArchive(t, other)
+			if after := listFiles(t, h.cache); !slices.Equal(after, before) {
+				t.Errorf("cache_dir files after the rejected build = %v, want %v", after, before)
+			}
+
+			// The same goes for an update.
+			_, diags = h.tryApply(other, planned, config)
+			requireError(t, diags, "", "Non-reproducible build")
+			requireArchive(t, other)
+		})
+	}
+}
+
 func TestUpdateAppliesPlan(t *testing.T) {
 	h := newHarness(t, nil)
 	state := h.deploy(nil, attrs{"target": testTarget})
