@@ -210,8 +210,10 @@ func (r *zipArchiveResource) ModifyPlan(ctx context.Context, req resource.Modify
 		}
 		// A local source can change without any input changing, so it's
 		// always rebuilt. If the bytes are the same, the planned values
-		// match state and there's no diff.
-		if !plan.isLocal() && plan.sameInputs(state, r.defaultOutputPath(state.OutputSHA256.ValueString())) {
+		// match state and there's no diff. The same goes for a target whose
+		// archive is missing or damaged: Read only warns if it can't restore
+		// the file, so the failure has to be reported here.
+		if !plan.isLocal() && plan.sameInputs(state, r.defaultOutputPath(state.OutputSHA256.ValueString())) && state.archiveIntact() {
 			return // nothing to rebuild; computed values carry over from state
 		}
 	}
@@ -272,8 +274,8 @@ func (r *zipArchiveResource) buildForApply(ctx context.Context, plan *zipArchive
 // Read restores the archive file if it's missing (for example on a fresh
 // worker), so dependents that read output_path find it. A failed rebuild
 // doesn't fail the refresh: an orphaned resource whose source is gone must
-// still be destroyable, and for a resource still in configuration ModifyPlan
-// rebuilds and reports the error.
+// still be destroyable. For a resource still in configuration, ModifyPlan finds
+// the archive missing too, retries the build and reports the error.
 func (r *zipArchiveResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state zipArchiveModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -281,7 +283,7 @@ func (r *zipArchiveResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 	path := state.OutputPath.ValueString()
-	if data, err := os.ReadFile(path); err == nil && sha256Hex(data) == state.OutputSHA256.ValueString() {
+	if state.archiveIntact() {
 		return
 	}
 	tflog.Info(ctx, "archive missing or changed on disk; rebuilding", map[string]any{"path": path})
@@ -465,6 +467,13 @@ func (m zipArchiveModel) sameInputs(state zipArchiveModel, stateDefaultPath stri
 		return state.OutputPath.ValueString() == stateDefaultPath
 	}
 	return m.OutputPath.Equal(state.OutputPath)
+}
+
+// archiveIntact reports whether the file at output_path is the archive
+// recorded in state.
+func (m zipArchiveModel) archiveIntact() bool {
+	data, err := os.ReadFile(m.OutputPath.ValueString())
+	return err == nil && sha256Hex(data) == m.OutputSHA256.ValueString()
 }
 
 func (m zipArchiveModel) isLocal() bool {

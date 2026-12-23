@@ -129,6 +129,77 @@ func TestPlanSkipsUnchangedTarget(t *testing.T) {
 	}
 }
 
+// damageArchive runs f with the archive in state missing, then corrupted.
+func damageArchive(t *testing.T, state attrs, f func(t *testing.T)) {
+	t.Helper()
+	path := state["output_path"].(string)
+	t.Run("missing", func(t *testing.T) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		f(t)
+	})
+	t.Run("corrupted", func(t *testing.T) {
+		writeFile(t, path, "junk")
+		f(t)
+	})
+}
+
+// These plan without refreshing first, as -refresh=false does, or after a
+// refresh that only warned.
+func TestPlanFailsWhenArchiveCannotBeRestored(t *testing.T) {
+	h := newHarness(t, nil)
+	config := attrs{"target": testTarget}
+	state := h.deploy(nil, config)
+	h.write("fail", "module lookup disabled")
+	damageArchive(t, state, func(t *testing.T) {
+		_, diags := h.tryPlan(state, config)
+		if detail := requireError(t, diags, "", "Go build failed"); !strings.Contains(detail, "module lookup disabled") {
+			t.Errorf("detail %q lacks go's message", detail)
+		}
+
+		refreshed, diags := h.read(state)
+		requireWarning(t, diags, "Could not restore archive: Go build failed")
+		_, diags = h.tryPlan(refreshed, config)
+		requireError(t, diags, "", "Go build failed")
+	})
+}
+
+func TestPlanRestoresArchive(t *testing.T) {
+	h := newHarness(t, nil)
+	for name, config := range map[string]attrs{
+		"default path": {"target": testTarget},
+		"custom path":  {"target": testTarget, "output_path": filepath.Join(t.TempDir(), "fn.zip")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.binary("binary-1")
+			state := h.deploy(nil, config)
+			damageArchive(t, state, func(t *testing.T) {
+				requireEqualAttrs(t, "plan", h.plan(state, config), state)
+				requireArchive(t, state)
+			})
+
+			// Different bytes are a change to the resource.
+			h.binary("binary-2")
+			damageArchive(t, state, func(t *testing.T) {
+				planned := h.plan(state, config)
+				if planned["output_sha256"] == state["output_sha256"] {
+					t.Error("the plan doesn't show the new hash")
+				}
+				requireArchive(t, planned)
+				if want, ok := config["output_path"]; ok && planned["output_path"] != want {
+					t.Errorf("output_path = %v, want %v", planned["output_path"], want)
+				} else if !ok && planned["output_path"] != h.defaultPath(planned) {
+					t.Errorf("output_path = %v, want %v", planned["output_path"], h.defaultPath(planned))
+				}
+				updated, diags := h.tryApply(state, planned, config)
+				requireNoDiags(t, diags)
+				requireArchive(t, updated)
+			})
+		})
+	}
+}
+
 func TestPlanRebuildsWhenAnyInputChanges(t *testing.T) {
 	h := newHarness(t, nil)
 	h.installGo("1.26.0")
@@ -381,6 +452,26 @@ func TestDestroy(t *testing.T) {
 	if after != nil {
 		t.Errorf("state after destroy = %v", after)
 	}
+}
+
+// A failed rebuild must not stop a destroy plan, with or without a refresh
+// first. (The normal plan that `tofu destroy` runs beforehand does fail if the
+// resource is still in configuration; the provider can't tell it apart.)
+func TestDestroyWithoutArchive(t *testing.T) {
+	h := newHarness(t, nil)
+	state := h.deploy(nil, attrs{"target": testTarget})
+	h.write("fail", "the source is gone")
+	damageArchive(t, state, func(t *testing.T) {
+		refreshed, diags := h.read(state)
+		requireWarning(t, diags, "Could not restore archive: Go build failed")
+		for _, prior := range []attrs{state, refreshed} {
+			after, diags := h.tryApply(prior, h.plan(prior, nil), nil)
+			requireNoDiags(t, diags)
+			if after != nil {
+				t.Errorf("state after destroy = %v", after)
+			}
+		}
+	})
 }
 
 func TestApplyRejectsDifferentArchive(t *testing.T) {
