@@ -276,16 +276,20 @@ func (r *zipArchiveResource) buildForApply(ctx context.Context, plan *zipArchive
 // doesn't fail the refresh: an orphaned resource whose source is gone must
 // still be destroyable. For a resource still in configuration, ModifyPlan finds
 // the archive missing too, retries the build and reports the error.
+//
+// An archive at the default path of a different cache_dir isn't restored: that
+// directory may belong to another machine. ModifyPlan moves it to the current
+// default path, or restores it if the configuration sets that path.
 func (r *zipArchiveResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state zipArchiveModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || r.cfg == nil {
 		return
 	}
-	path := state.OutputPath.ValueString()
-	if state.archiveIntact() {
+	if state.archiveIntact() || r.isOtherDefaultPath(state) {
 		return
 	}
+	path := state.OutputPath.ValueString()
 	tflog.Info(ctx, "archive missing or changed on disk; rebuilding", map[string]any{"path": path})
 
 	// Keep a user-chosen path; a default path follows the (possibly new) hash.
@@ -441,6 +445,18 @@ func (r *zipArchiveResource) defaultOutputPath(sha string) string {
 		return ""
 	}
 	return filepath.Join(r.cfg.cacheDir, "out", fmt.Sprintf("v%d", archive.FormatVersion), sha+".zip")
+}
+
+// isOtherDefaultPath reports whether state's output_path is a default path, but
+// not the current one: it's from a different cache_dir or archive format
+// version. It can't tell whether the path was also set in the configuration.
+func (r *zipArchiveResource) isOtherDefaultPath(state zipArchiveModel) bool {
+	path, sha := state.OutputPath.ValueString(), state.OutputSHA256.ValueString()
+	if sha == "" || path == r.defaultOutputPath(sha) {
+		return false
+	}
+	// The state may come from a machine with a different path separator.
+	return regexp.MustCompile(`(^|[/\\])out[/\\]v[0-9]+[/\\]` + regexp.QuoteMeta(sha) + `\.zip$`).MatchString(path)
 }
 
 func (m zipArchiveModel) inputsKnown() bool {
